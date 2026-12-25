@@ -185,6 +185,8 @@ func decodeOutage(m message) (model.Outage, error) {
 	if err != nil {
 		return o, err
 	}
-	o.DurationSeconds = float64(duration) / 1e9
+	if signed := int64(duration); signed > 0 {
+		o.DurationSeconds = float64(signed) / 1e9
+	}
 	return o, nil
 }

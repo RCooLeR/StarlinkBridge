@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -38,9 +39,20 @@ func run() error {
 	if command == "healthcheck" {
 		address := os.Getenv("STARLINK_HEALTHCHECK_URL")
 		if address == "" {
-			address = "http://127.0.0.1:9091/healthz"
+			port := "9091"
+			if listen := os.Getenv("STARLINK_LISTEN"); listen != "" {
+				if _, parsedPort, err := net.SplitHostPort(listen); err == nil && parsedPort != "" {
+					port = parsedPort
+				}
+			}
+			address = "http://127.0.0.1:" + port + "/healthz"
 		}
-		client := http.Client{Timeout: 3 * time.Second}
+		client := http.Client{
+			Timeout: 3 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		resp, err := client.Get(address)
 		if err != nil {
 			return fmt.Errorf("healthcheck failed")
@@ -104,7 +116,7 @@ func run() error {
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); runner.Run(ctx) }()
-	server := &http.Server{Addr: cfg.Listen, Handler: app.Handler(store), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: cfg.Listen, Handler: app.Handler(store), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	serverError := make(chan error, 1)
 	go func() { serverError <- server.ListenAndServe() }()
 	slog.Info("StarlinkBridge started", "version", version, "mode", cfg.Mode, "listen", cfg.Listen)

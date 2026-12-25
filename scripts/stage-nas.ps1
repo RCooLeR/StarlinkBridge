@@ -38,6 +38,9 @@ foreach ($path in @($buildRoot,$configRoot,$dataRoot)) { New-Item -ItemType Dire
 # Explicit allowlist avoids shipping .git, build outputs, cookies or local data.
 $sourceBridge = Join-Path $projectRoot 'bridge'
 $targetBridge = Join-Path $buildRoot 'bridge'
+if (Test-Path -LiteralPath $targetBridge) {
+    Remove-Item -LiteralPath $targetBridge -Recurse -Force
+}
 New-Item -ItemType Directory -Path $targetBridge -Force | Out-Null
 Get-ChildItem -LiteralPath $sourceBridge -Recurse -File | Where-Object {
     $_.Name -like '*.go' -or $_.Name -in @('go.mod','go.sum','Dockerfile','.dockerignore')
@@ -100,16 +103,17 @@ $service = @'
 
 '@
 $compose = [IO.File]::ReadAllText($composePath)
+$serviceLF = $service -replace "`r`n", "`n"
 if ($compose -match '(?m)^  starlink-bridge:\s*$') {
     # Replace only this explicitly named service block, preserving all others.
     $pattern = '(?ms)^  starlink-bridge:\s*\r?\n.*?(?=^  [A-Za-z0-9_-]+:\s*\r?$|^networks:\s*\r?$|\z)'
-    $compose = [regex]::Replace($compose,$pattern,[Text.RegularExpressions.MatchEvaluator]{param($m) $service + "`r`n"},1)
+    $compose = [regex]::Replace($compose,$pattern,[Text.RegularExpressions.MatchEvaluator]{param($m) $serviceLF + "`n"},1)
 } else {
     $anchor = [regex]::Match($compose,'(?m)^networks:\s*$')
     if (!$anchor.Success) { throw 'Cannot locate top-level NAS compose networks block.' }
-    $compose = $compose.Insert($anchor.Index,$service + "`r`n")
+    $compose = $compose.Insert($anchor.Index,$serviceLF + "`n")
 }
-[IO.File]::WriteAllText($composePath,$compose,$utf8)
+[IO.File]::WriteAllText($composePath,($compose -replace "`r`n","`n"),$utf8)
 
 $defaults = [ordered]@{
     STARLINK_MODE='cloud'; STARLINK_DEVICE_ID=''; STARLINK_LOCAL_ADDRESS='192.168.100.1:9200';
@@ -120,9 +124,9 @@ foreach ($path in @($envPath,$envExamplePath)) {
     $content = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '' }
     $addition = ''
     foreach ($entry in $defaults.GetEnumerator()) {
-        if ($content -notmatch ('(?m)^' + [regex]::Escape($entry.Key) + '=')) { $addition += "$($entry.Key)=$($entry.Value)`r`n" }
+        if ($content -notmatch ('(?m)^' + [regex]::Escape($entry.Key) + '=')) { $addition += "$($entry.Key)=$($entry.Value)`n" }
     }
-    if ($addition) { [IO.File]::WriteAllText($path,$content.TrimEnd() + "`r`n`r`n# StarlinkBridge`r`n" + $addition,$utf8) }
+    if ($addition) { [IO.File]::WriteAllText($path,(($content -replace "`r`n","`n").TrimEnd() + "`n`n# StarlinkBridge`n" + $addition),$utf8) }
 }
 
 foreach ($path in $promPaths) {
@@ -137,16 +141,21 @@ foreach ($path in $promPaths) {
     static_configs:
       - targets: ['starlink-bridge:9091']
 '@
-        [IO.File]::WriteAllText($path,$content.TrimEnd()+"`r`n"+$job+"`r`n",$utf8)
+        $jobLF = $job -replace "`r`n", "`n"
+        [IO.File]::WriteAllText($path,(($content -replace "`r`n","`n").TrimEnd()+"`n"+$jobLF+"`n"),$utf8)
     }
 }
 
-if ($BootstrapCookie -and (Test-Path -LiteralPath $BootstrapCookie)) {
+if ($BootstrapCookie) {
+    if (!(Test-Path -LiteralPath $BootstrapCookie)) { throw "Bootstrap cookie file not found: $BootstrapCookie" }
     Copy-Item -LiteralPath $BootstrapCookie -Destination (Join-Path $configRoot 'starlink.cookie') -Force
 }
 $nasState = Join-Path $dataRoot 'cookies.json'
-if ($SeedCookieState -and (Test-Path -LiteralPath $SeedCookieState) -and !(Test-Path -LiteralPath $nasState)) {
-    Copy-Item -LiteralPath $SeedCookieState -Destination $nasState
+if ($SeedCookieState) {
+    if (!(Test-Path -LiteralPath $SeedCookieState)) { throw "Seed cookie state file not found: $SeedCookieState" }
+    if (!(Test-Path -LiteralPath $nasState)) {
+        Copy-Item -LiteralPath $SeedCookieState -Destination $nasState
+    }
 }
 Write-Output "Staged StarlinkBridge at $buildRoot"
 Write-Output "Cookie bootstrap location: $(Join-Path $configRoot 'starlink.cookie')"

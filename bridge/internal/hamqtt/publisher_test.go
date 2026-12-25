@@ -83,3 +83,23 @@ func TestStartupDisablesRetainedDishData(t *testing.T) {
 		t.Fatal("dish entity lacks shared freshness gate")
 	}
 }
+
+func TestStatePublishedBeforeOnlineAvailabilityAndOutagesNonNull(t *testing.T) {
+	messages := Messages(cfg(), fixture("local"))
+	stateIdx := -1
+	firstOnlineAvailIdx := -1
+	for i, m := range messages {
+		if strings.HasSuffix(m.Topic, "/state") && stateIdx == -1 {
+			stateIdx = i
+		}
+		if strings.HasSuffix(m.Topic, "/availability") && string(m.Payload) == "online" && firstOnlineAvailIdx == -1 {
+			firstOnlineAvailIdx = i
+		}
+	}
+	if stateIdx < 0 || firstOnlineAvailIdx < 0 || stateIdx > firstOnlineAvailIdx {
+		t.Fatalf("expected /state (%d) before first online /availability (%d)", stateIdx, firstOnlineAvailIdx)
+	}
+	if got := string(lookup(messages, "/outages")); got != "[]" {
+		t.Fatalf("empty outages payload = %q, want []", got)
+	}
+}

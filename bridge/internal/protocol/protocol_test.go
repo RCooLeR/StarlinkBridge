@@ -265,6 +265,12 @@ func TestHistoryRepeatedChunksAndInvalidIsAtomic(t *testing.T) {
 	if _, ok := s.Values["power_watts"]; ok {
 		t.Fatal("short power array treated as independent ring")
 	}
+	if err := ApplyHistory(&s, historyFixture(10, []float32{0, 0}, []float32{12, 24, 36, 48})); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Values["power_watts"]; ok {
+		t.Fatal("longer power array treated as aligned with shorter ping ring")
+	}
 	if err := ApplyHistory(nil, b); err == nil {
 		t.Fatal("nil snapshot accepted")
 	}
@@ -306,10 +312,13 @@ func TestHistoryPreservesFullWindowAndSignedTimestamp(t *testing.T) {
 	if causeCount != s.Values["history_outages"] || causeDuration != s.Values["history_outage_seconds"] {
 		t.Fatal("per-cause aggregation lost records")
 	}
-	if err := ApplyHistory(&s, msg(2006, msg(1009, uintField(2, math.MaxUint64)))); err != nil {
+	if err := ApplyHistory(&s, msg(2006, msg(1009, uintField(2, math.MaxUint64), uintField(3, math.MaxUint64)))); err != nil {
 		t.Fatal(err)
 	}
 	if s.Outages[0].StartNS != -1 {
 		t.Fatal("signed timestamp lost")
+	}
+	if s.Outages[0].DurationSeconds != 0 {
+		t.Fatalf("negative duration = %v, want 0", s.Outages[0].DurationSeconds)
 	}
 }

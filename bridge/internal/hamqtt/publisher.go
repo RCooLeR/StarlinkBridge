@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RCooLeR/StarlinkBridge/internal/config"
+	"github.com/RCooLeR/StarlinkBridge/internal/model"
 	"github.com/RCooLeR/StarlinkBridge/internal/telemetry"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
@@ -23,12 +24,13 @@ type Message struct {
 }
 
 type Publisher struct {
-	config config.Config
-	store  *telemetry.Store
-	client mqtt.Client
-	mu     sync.Mutex
-	known  map[string]string
-	wake   chan struct{}
+	config   config.Config
+	store    *telemetry.Store
+	client   mqtt.Client
+	mu       sync.Mutex
+	known    map[string]string
+	knownGen uint64
+	wake     chan struct{}
 }
 
 func New(cfg config.Config, store *telemetry.Store) *Publisher {
@@ -75,6 +77,8 @@ func Messages(cfg config.Config, view telemetry.View) []Message {
 	topic := base + "/" + slug
 	device := map[string]any{"identifiers": []string{"starlink_" + s.DeviceID}, "name": "Starlink dish", "manufacturer": "SpaceX", "model": s.HardwareVersion, "sw_version": s.SoftwareVersion, "via_device": base + "_bridge"}
 	state := map[string]any{"source": s.Source, "software_update_state": s.States["software_update_state"], "current_outage_cause": s.States["current_outage_cause"], "last_outage_cause": s.States["last_outage_cause"]}
+	var onlineAvailability []Message
+	addOnline := func(topic string) { onlineAvailability = append(onlineAvailability, Message{topic, []byte("online")}) }
 	for _, def := range telemetry.Definitions {
 		component := "sensor"
 		if def.Binary {
@@ -106,7 +110,7 @@ func Messages(cfg config.Config, view telemetry.View) []Message {
 		value, ok := s.Values[def.Key]
 		available := view.Fresh && ok && !math.IsNaN(value) && !math.IsInf(value, 0)
 		if available {
-			plain(topic+"/"+def.Key+"/availability", "online")
+			addOnline(topic + "/" + def.Key + "/availability")
 			if def.Binary {
 				if value != 0 {
 					state[def.Key] = "ON"
@@ -129,14 +133,19 @@ func Messages(cfg config.Config, view telemetry.View) []Message {
 			"expire_after": int(cfg.StaleAfter.Seconds()),
 		})
 		if view.Fresh && value != "" {
-			plain(topic+"/"+key+"/availability", "online")
+			addOnline(topic + "/" + key + "/availability")
 		} else {
 			plain(topic+"/"+key+"/availability", "offline")
 		}
 	}
 	if view.Fresh {
+		outages := s.Outages
+		if outages == nil {
+			outages = []model.Outage{}
+		}
 		add(topic+"/state", state)
-		add(topic+"/outages", s.Outages)
+		add(topic+"/outages", outages)
+		out = append(out, onlineAvailability...)
 		plain(topic+"/availability", "online")
 		plain(base+"/data_availability", "online")
 	} else {
@@ -157,15 +166,21 @@ func wait(ctx context.Context, t mqtt.Token) error {
 func (p *Publisher) publish(ctx context.Context) error {
 	ctx, cancelBatch := context.WithTimeout(ctx, 20*time.Second)
 	defer cancelBatch()
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if !p.client.IsConnectionOpen() {
 		return fmt.Errorf("MQTT disconnected")
 	}
+	p.mu.Lock()
+	gen := p.knownGen
+	knownSnapshot := make(map[string]string, len(p.known))
+	for k, v := range p.known {
+		knownSnapshot[k] = v
+	}
+	p.mu.Unlock()
+
 	for _, message := range Messages(p.config, p.store.View(time.Now())) {
 		// Only discovery is deduplicated; states are refreshed to drive expire_after.
 		if strings.HasSuffix(message.Topic, "/config") {
-			if previous, ok := p.known[message.Topic]; ok && previous == string(message.Payload) {
+			if previous, ok := knownSnapshot[message.Topic]; ok && previous == string(message.Payload) {
 				continue
 			}
 		}
@@ -176,7 +191,13 @@ func (p *Publisher) publish(ctx context.Context) error {
 			return fmt.Errorf("MQTT publish failed")
 		}
 		if strings.HasSuffix(message.Topic, "/config") {
-			p.known[message.Topic] = string(message.Payload)
+			payload := string(message.Payload)
+			knownSnapshot[message.Topic] = payload
+			p.mu.Lock()
+			if p.knownGen == gen {
+				p.known[message.Topic] = payload
+			}
+			p.mu.Unlock()
 		}
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -192,15 +213,25 @@ func (p *Publisher) Run(ctx context.Context) {
 	opts.SetOnConnectHandler(func(client mqtt.Client) {
 		p.mu.Lock()
 		p.known = map[string]string{}
+		p.knownGen++
 		p.mu.Unlock()
-		client.Subscribe(p.config.DiscoveryPrefix+"/status", 1, func(_ mqtt.Client, m mqtt.Message) {
-			if string(m.Payload()) == "online" {
+		birthTopic := p.config.DiscoveryPrefix + "/status"
+		token := client.Subscribe(birthTopic, 1, func(_ mqtt.Client, m mqtt.Message) {
+			if strings.TrimSpace(strings.ToLower(string(m.Payload()))) == "online" {
 				p.mu.Lock()
 				p.known = map[string]string{}
+				p.knownGen++
 				p.mu.Unlock()
 				p.Notify()
 			}
 		})
+		go func() {
+			if !token.WaitTimeout(5 * time.Second) {
+				slog.Warn("MQTT Home Assistant birth subscription timed out")
+			} else if err := token.Error(); err != nil {
+				slog.Warn("MQTT Home Assistant birth subscription failed")
+			}
+		}()
 		p.Notify()
 	})
 	p.client = mqtt.NewClient(opts)

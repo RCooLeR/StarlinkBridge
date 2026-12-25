@@ -47,6 +47,7 @@ type Config struct {
 
 type Client struct {
 	mu               sync.Mutex
+	healthMu         sync.RWMutex
 	cfg              Config
 	http             *http.Client
 	jar              *persistentJar
@@ -115,11 +116,23 @@ func New(cfg Config) (*Client, error) {
 // CookieExpiresAt is the earliest known persistent cookie expiry, not a promise
 // that the overall login session remains usable until then.
 func (c *Client) Health() model.Health {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.healthMu.RLock()
 	h := c.health
+	c.healthMu.RUnlock()
 	_, h.CookieLastRefresh, h.CookieExpiresAt, _ = c.jar.stateInfo()
 	return h
+}
+
+func (c *Client) updateHealth(fn func(*model.Health)) {
+	c.healthMu.Lock()
+	fn(&c.health)
+	c.healthMu.Unlock()
+}
+
+func (c *Client) authRequired() bool {
+	c.healthMu.RLock()
+	defer c.healthMu.RUnlock()
+	return c.health.AuthRequired
 }
 
 // EnsureSession imports a changed bootstrap file and checks/renews the session
@@ -130,7 +143,7 @@ func (c *Client) EnsureSession(ctx context.Context) error {
 	defer c.mu.Unlock()
 	err := c.ensureSession(ctx)
 	if err != nil {
-		c.health.LastError = err.Error()
+		c.updateHealth(func(h *model.Health) { h.LastError = err.Error() })
 	}
 	return err
 }
@@ -144,7 +157,7 @@ func (c *Client) ensureSession(ctx context.Context) error {
 	}
 	_, last, expiry, active := c.jar.stateInfo()
 	if !active {
-		c.health.AuthRequired = true
+		c.updateHealth(func(h *model.Health) { h.AuthRequired = true })
 		return errors.New("cloud login required: add a fresh Cookie header to the bootstrap file")
 	}
 	due := last.IsZero() || last.After(time.Now()) || time.Since(last) >= c.cfg.RefreshInterval
@@ -152,7 +165,7 @@ func (c *Client) ensureSession(ctx context.Context) error {
 	if !expiry.IsZero() && time.Until(expiry) <= 2*time.Minute && time.Since(last) >= time.Minute {
 		due = true
 	}
-	if due || c.health.AuthRequired {
+	if due || c.authRequired() {
 		return c.refresh(ctx)
 	}
 	return nil
@@ -163,11 +176,14 @@ func (c *Client) ensureSession(ctx context.Context) error {
 func (c *Client) Fetch(ctx context.Context) (snapshot model.Snapshot, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.health.LastAttempt = time.Now().UTC()
+	now := time.Now().UTC()
+	c.updateHealth(func(h *model.Health) { h.LastAttempt = now })
 	defer func() {
 		if err != nil {
-			c.health.PollErrors++
-			c.health.LastError = err.Error()
+			c.updateHealth(func(h *model.Health) {
+				h.PollErrors++
+				h.LastError = err.Error()
+			})
 		}
 	}()
 	if err = c.ensureSession(ctx); err != nil {
@@ -226,12 +242,14 @@ func (c *Client) Fetch(ctx context.Context) (snapshot model.Snapshot, err error)
 		snapshot.HistoryAvailable = false
 		snapshot.HistoryError = fmt.Sprintf("cloud dish history: %v", historyErr)
 	}
-	c.health.LastSuccess = snapshot.CollectedAt
-	if snapshot.HistoryError == "" {
-		c.health.LastError = ""
-	} else {
-		c.health.LastError = snapshot.HistoryError
-	}
+	c.updateHealth(func(h *model.Health) {
+		h.LastSuccess = snapshot.CollectedAt
+		if snapshot.HistoryError == "" {
+			h.LastError = ""
+		} else {
+			h.LastError = snapshot.HistoryError
+		}
+	})
 	return snapshot, nil
 }
 
@@ -273,7 +291,7 @@ func (c *Client) importBootstrap() error {
 	c.historyRetryAt = time.Time{}
 	c.historyFailures = 0
 	c.historyError = nil
-	c.health.AuthRequired = false
+	c.updateHealth(func(h *model.Health) { h.AuthRequired = false })
 	return nil
 }
 
@@ -328,7 +346,7 @@ func (c *Client) refresh(ctx context.Context) error {
 	if err != nil {
 		unauth, denied := authClassification(err)
 		if unauth || denied {
-			c.health.AuthRequired = true
+			c.updateHealth(func(h *model.Health) { h.AuthRequired = true })
 		}
 		c.authFailures++
 		shift := c.authFailures - 1
@@ -339,7 +357,7 @@ func (c *Client) refresh(ctx context.Context) error {
 		c.authError = fmt.Errorf("cloud session refresh: %w", err)
 		return c.authError
 	}
-	c.health.AuthRequired = false
+	c.updateHealth(func(h *model.Health) { h.AuthRequired = false })
 	c.authFailures = 0
 	c.nextAuthAttempt = time.Time{}
 	c.authError = nil
@@ -427,7 +445,7 @@ func (c *Client) request(ctx context.Context, method, endpoint string, body []by
 	data, h, err := c.requestOnce(ctx, method, endpoint, body)
 	var status responseError
 	if errors.As(err, &status) && status.status == 401 {
-		c.health.AuthRequired = true
+		c.updateHealth(func(h *model.Health) { h.AuthRequired = true })
 		if refreshErr := c.refresh(ctx); refreshErr != nil {
 			return nil, nil, refreshErr
 		}
@@ -489,7 +507,7 @@ func (c *Client) readOperation(ctx context.Context, raw []byte, optionalHistory 
 		if denied && optionalHistory {
 			return nil, err
 		}
-		c.health.AuthRequired = true
+		c.updateHealth(func(h *model.Health) { h.AuthRequired = true })
 		if unauth && attempt == 0 {
 			if refreshErr := c.refresh(ctx); refreshErr != nil {
 				return nil, refreshErr
@@ -510,7 +528,7 @@ func (c *Client) backoffReadAuth(err error) {
 	}
 	c.nextAuthAttempt = time.Now().Add(time.Minute * time.Duration(1<<shift))
 	c.authError = err
-	c.health.AuthRequired = true
+	c.updateHealth(func(h *model.Health) { h.AuthRequired = true })
 }
 
 func (c *Client) readDeviceOnce(ctx context.Context, raw []byte) ([]byte, error) {

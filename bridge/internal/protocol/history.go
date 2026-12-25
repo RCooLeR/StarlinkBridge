@@ -87,18 +87,13 @@ func ApplyHistory(s *model.Snapshot, data []byte) error {
 		count = current
 	}
 	values["history_samples"] = float64(count)
-	if count > 0 && len(power) > 0 {
+	if count > 0 && len(power) == len(pings) {
 		var samples []float64
-		aligned := true
 		for i := uint64(0); i < count; i++ {
 			index := (current - count + i) % uint64(len(pings))
-			if index >= uint64(len(power)) {
-				aligned = false
-				break
-			}
 			samples = append(samples, power[index])
 		}
-		if aligned {
+		if len(samples) > 0 {
 			var sum, min, max float64
 			valid, positive := 0, false
 			for _, x := range samples {

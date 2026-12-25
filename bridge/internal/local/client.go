@@ -12,6 +12,7 @@ import (
 	"github.com/RCooLeR/StarlinkBridge/internal/protocol"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 const handleMethod = "/SpaceX.API.Device.Device/Handle"
@@ -72,7 +73,10 @@ func (c *Client) invoke(ctx context.Context, request []byte) ([]byte, error) {
 	defer cancel()
 	var response []byte
 	if err := c.conn.Invoke(rpcCtx, handleMethod, request, &response); err != nil {
-		return nil, err
+		if st, ok := status.FromError(err); ok {
+			return nil, status.Error(st.Code(), st.Code().String())
+		}
+		return nil, fmt.Errorf("gRPC call failed")
 	}
 	return response, nil
 }

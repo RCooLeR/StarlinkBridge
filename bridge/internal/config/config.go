@@ -99,8 +99,8 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 				return c, fmt.Errorf("MQTT topic prefixes must be nonempty without wildcards or trailing slash")
 			}
 		}
-		if c.MQTTClientID == "" {
-			return c, fmt.Errorf("STARLINK_MQTT_CLIENT_ID must not be empty")
+		if c.MQTTClientID == "" || strings.ContainsAny(c.MQTTClientID, "+#/\x00 \t\r\n") {
+			return c, fmt.Errorf("STARLINK_MQTT_CLIENT_ID must be nonempty without MQTT topic-unsafe characters")
 		}
 	}
 	return c, nil

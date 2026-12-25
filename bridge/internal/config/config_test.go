@@ -16,6 +16,7 @@ func TestConfigValidation(t *testing.T) {
 		{"badcloudhost", map[string]string{"STARLINK_CLOUD_WEB_HOST": "example.com"}, true},
 		{"samecookies", map[string]string{"STARLINK_COOKIE_FILE": "x", "STARLINK_COOKIE_STATE_FILE": "x"}, true},
 		{"topicwildcard", map[string]string{"STARLINK_MQTT_ENABLED": "true", "STARLINK_MQTT_TOPIC_PREFIX": "bad/#"}, true},
+		{"clientidslash", map[string]string{"STARLINK_MQTT_ENABLED": "true", "STARLINK_MQTT_CLIENT_ID": "bad/client"}, true},
 		{"brokerpasswordurl", map[string]string{"STARLINK_MQTT_ENABLED": "true", "STARLINK_MQTT_BROKER": "tcp://user:secret@host:1883"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

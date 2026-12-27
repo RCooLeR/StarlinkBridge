@@ -9,6 +9,11 @@ The useful dish-specific readings include power consumption, outage causes and d
 
 ## [Changelog](https://github.com/RCooLeR/StarlinkBridge/releases)
 
+### 0.1.1 - 2026-12-27
+
+- Hardened local gRPC and consumer-cloud clients (bounded I/O and cookie state handling), tightened protocol status/history decoding, hardened MQTT publisher and config validation, and expanded CI checks.
+- Updated Go to 1.27.5 with security fixes (`gorilla/websocket` GO-2026-6278, `GO-2026-5932`, `paho.mqtt.golang` 1.5.2, `golang.org/x/net` 0.65.0, `google.golang.org/grpc` 1.86.0, `prometheus/common` 0.75.0), container images to `golang:1.27.5-alpine3.25` and `alpine:3.25.1`, and release tooling to GoReleaser 2.20.7.
+
 ### 0.1.0 - 2026-11-11
 
 - First public release: local gRPC and consumer-cloud data sources with local-first `auto` mode, Prometheus metrics, the `/api/v1/status` JSON snapshot, Home Assistant MQTT Discovery, and multi-arch images.
